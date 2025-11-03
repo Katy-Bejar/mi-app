@@ -1,0 +1,27 @@
+# mi-app-chart/templates/ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress      #map de rutas
+metadata:
+  name: mi-app-ingress
+  annotations:
+    kubernetes.io/ingress.class: contour
+    projectcontour.io/ingress.class: contour
+spec:
+  rules:
+  - host: mi-app.local
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: frontend-service
+            port:
+              number: 3000
+      - path: /api
+        pathType: Prefix
+        backend:
+          service:
+            name: backend-service
+            port:
+              number: 5000
