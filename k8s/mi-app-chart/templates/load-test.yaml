@@ -1,0 +1,13 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cpu-load-test
+spec:
+  template:
+    spec:
+      containers:
+      - name: cpu-stress
+        image: alpine
+        command: ["sh", "-c", "apk add --no-cache stress && stress --cpu 2 --timeout 300"]
+      restartPolicy: Never
+  backoffLimit: 1

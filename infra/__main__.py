@@ -1,3 +1,4 @@
+import json
 import pulumi
 import pulumi_aws as aws
 import pulumi_eks as eks
@@ -5,7 +6,7 @@ import pulumi_kubernetes as k8s
 
 project_name = "mi-app"
 
-# 1️⃣ Crear VPC administrada por AWS (usa defaults, más rápido)
+# Crear VPC y subredes
 vpc = aws.ec2.Vpc(
     f"{project_name}-vpc",
     cidr_block="10.0.0.0/16",
@@ -19,13 +20,9 @@ igw = aws.ec2.InternetGateway(f"{project_name}-igw", vpc_id=vpc.id)
 route_table = aws.ec2.RouteTable(
     f"{project_name}-rt",
     vpc_id=vpc.id,
-    routes=[aws.ec2.RouteTableRouteArgs(
-        cidr_block="0.0.0.0/0",
-        gateway_id=igw.id,
-    )]
+    routes=[aws.ec2.RouteTableRouteArgs(cidr_block="0.0.0.0/0", gateway_id=igw.id)]
 )
 
-# 2️⃣ Crear subredes públicas (2 zonas de disponibilidad)
 azs = ["us-east-1a", "us-east-1b"]
 subnets = []
 for i, az in enumerate(azs):
@@ -40,7 +37,8 @@ for i, az in enumerate(azs):
     aws.ec2.RouteTableAssociation(f"{project_name}-rta-{i}", subnet_id=subnet.id, route_table_id=route_table.id)
     subnets.append(subnet)
 
-# 3️⃣ Crear cluster EKS con Pulumi-EKS (simplifica roles y policies)
+
+# Crear cluster EKS con OIDC
 cluster = eks.Cluster(
     f"{project_name}-eks",
     vpc_id=vpc.id,
@@ -52,70 +50,116 @@ cluster = eks.Cluster(
     version="1.29",
     endpoint_public_access=True,
     tags={"Project": project_name},
+    create_oidc_provider=True
 )
 
-# 4️⃣ Conectar provider Kubernetes
+# Provider Kubernetes
 k8s_provider = k8s.Provider(
     "k8s-provider",
     kubeconfig=cluster.kubeconfig,
     opts=pulumi.ResourceOptions(depends_on=[cluster])
 )
 
-# 5️⃣ Desplegar tu Helm Chart local
+# Crear IAM Role para EBS CSI Driver
+def create_ebs_role(oidc_provider):
+    # oidc_provider es un OpenIdConnectProvider
+    issuer_url = oidc_provider.url  # esto es un Output[str]
+
+    trust_policy = issuer_url.apply(lambda url: json.dumps({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": {
+                "Federated": f"arn:aws:iam::{aws.get_caller_identity().account_id}:oidc-provider/{url.replace('https://','')}"
+            },
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+                "StringEquals": {
+                    f"{url.replace('https://','')}:sub": "system:serviceaccount:kube-system:ebs-csi-controller-sa"
+                }
+            }
+        }]
+    }))
+
+    role = aws.iam.Role(
+        "eks-ebs-csi-driver-role",
+        assume_role_policy=trust_policy
+    )
+
+    aws.iam.RolePolicyAttachment(
+        "eks-ebs-csi-driver-policy-attach",
+        role=role.name,
+        policy_arn="arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"
+    )
+
+    return role
+
+#Crear el rol pasando el OIDC provider del cluster
+ebs_role = cluster.core.oidc_provider.apply(create_ebs_role)
+
+
+#Crear el Addon del EBS CSI Driver
+ebs_csi_addon = aws.eks.Addon(
+    "ebs-csi-addon",
+    cluster_name=cluster.eks_cluster.name,
+    addon_name="aws-ebs-csi-driver",
+    service_account_role_arn=ebs_role.arn
+)
+
+
+
+#Desplegar Helm Chart
 app_chart = k8s.helm.v3.Chart(
     "mi-app-chart",
     k8s.helm.v3.LocalChartOpts(
         path="../k8s/mi-app-chart",
         values={
-            "backend": {
-                "image": "kyasarin/mi-app-backend",
-                "tag": "latest",
-                "replicaCount": 2
-            },
-            "frontend": {
-                "image": "kyasarin/mi-app-frontend",
-                "tag": "latest",
-                "replicaCount": 2
-            },
-            "database": {
-                "image": "kyasarin/mi-app-database",
-                "tag": "latest",
-                "name": "miappdb",
-                "password": "admin123"
-            }
+            "backend": {"image": "kyasarin/mi-app-backend", "tag": "latest", "replicaCount": 2},
+            "frontend": {"image": "kyasarin/mi-app-frontend", "tag": "latest", "replicaCount": 2},
+            "database": {"image": "kyasarin/mi-app-database", "tag": "latest", "name": "miappdb", "password": "admin123"}
         }
     ),
-    opts=pulumi.ResourceOptions(provider=k8s_provider)
+    opts=pulumi.ResourceOptions(provider=k8s_provider, depends_on=[ebs_csi_addon])
 )
 
 
-
-# --- Exportaciones ---
+#exportaciones
 pulumi.export("cluster_name", cluster.eks_cluster.name)
 pulumi.export("kubeconfig", cluster.kubeconfig)
 pulumi.export("cluster_endpoint", cluster.eks_cluster.endpoint)
 
-# --- Obtener el servicio frontend creado por el Helm Chart ---
-frontend_service = app_chart.get_resource("v1/Service", "frontend-service")
+# URL del frontend
+from pulumi import Output
+def get_frontend_url(resources):
+    return resources.apply(lambda res: next(
+        (r.status.load_balancer.ingress[0].hostname
+         for r in res if isinstance(r, k8s.core.v1.Service) and r.metadata["name"] == "frontend-service"
+         and r.status and r.status.load_balancer and r.status.load_balancer.ingress),
+        "Esperando LoadBalancer..."
+    ))
 
-# --- Exportar nombre del servicio ---
-if frontend_service is not None:
-    pulumi.export(
-        "frontend_service_name",
-        frontend_service.metadata.apply(lambda m: m.name)
-    )
+frontend_url = get_frontend_url(app_chart.resources)
+pulumi.export("frontend_url", frontend_url)
 
-    # --- Exportar URL del LoadBalancer (si aplica) ---
-    pulumi.export(
-        "frontend_url",
-        frontend_service.status.apply(
-            lambda s: (
-                s.load_balancer.ingress[0].hostname
-                if s and s.load_balancer and s.load_balancer.ingress
-                else "Esperando LoadBalancer..."
-            )
+
+
+
+#autoescaler
+cluster_autoscaler = k8s.helm.v3.Chart(
+    "cluster-autoscaler",
+    k8s.helm.v3.ChartOpts(
+        chart="cluster-autoscaler",
+        version="9.52.1",
+        fetch_opts=k8s.helm.v3.FetchOpts(
+            repo="https://kubernetes.github.io/autoscaler"
         ),
-    )
-else:
-    pulumi.export("frontend_service_name", "No encontrado")
-    pulumi.export("frontend_url", "No disponible")
+        values={
+            "autoDiscovery": {"clusterName": cluster.eks_cluster.name},
+            "awsRegion": "us-east-1",
+            "rbac": {"serviceAccount": {"create": True, "name": "cluster-autoscaler-sa"}},
+            "extraArgs": {"skip-nodes-with-local-storage": False, "expander": "least-waste"},
+            "replicaCount": 1
+        }
+    ),
+    opts=pulumi.ResourceOptions(provider=k8s_provider)
+)

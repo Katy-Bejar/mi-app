@@ -6,10 +6,10 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
-  storageClassName: gp2
   resources:
     requests:
-      storage: 1Gi
+      storage: 5Gi   
+  storageClassName: ebs-sc  
 ---
 apiVersion: apps/v1
 kind: Deployment
