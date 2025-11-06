@@ -19,7 +19,7 @@ spec:
       containers:
       - name: backend
         image: "{{ .Values.backend.image }}:{{ .Values.backend.tag }}"
-        imagePullPolicy: Never  
+        imagePullPolicy: Always
         env:
         - name: DB_HOST
           value: "mysql-service"
@@ -27,6 +27,10 @@ spec:
           value: "{{ .Values.database.password }}"
         - name: DB_NAME
           value: "{{ .Values.database.name }}"
+        - name: DB_USER
+          value: "root"
+        - name: DB_PORT
+          value: "3306"
         ports:
         - containerPort: 5000
         resources:
@@ -48,5 +52,7 @@ spec:
   selector:
     app: backend
   ports:
-  - port: 5000
-    targetPort: 5000
+    - name: http
+      port: 5000
+      targetPort: 5000
+  type: ClusterIP

@@ -19,7 +19,7 @@ spec:
       containers:
       - name: frontend
         image: "{{ .Values.frontend.image }}:{{ .Values.frontend.tag }}"
-        imagePullPolicy: Never 
+        imagePullPolicy: Always
         env:
         - name: BACKEND_URL
           value: "http://backend-service:5000"
@@ -40,10 +40,13 @@ metadata:
   labels:
     app: frontend
     chart: "{{ .Chart.Name }}-{{ .Chart.Version }}"
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
 spec:
-  type: ClusterIP   #en vez de NodePor
+  type: LoadBalancer
   selector:
     app: frontend
   ports:
-  - port: 3000
-    targetPort: 3000
+    - name: http
+      port: 80
+      targetPort: 80

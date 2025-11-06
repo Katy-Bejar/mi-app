@@ -1,29 +1,19 @@
-# mi-app-chart/values.yaml
-
 # Configuración global
 global:
   name: mi-app
 
-# Configuración del backend
 backend:
   replicaCount: 2
-  image: mi-app-docker-backend
+  image: kyasarin/mi-app-backend
   tag: latest
-  service:
-    port: 5000
 
-# Configuración del frontend  
 frontend:
   replicaCount: 2
-  image: mi-app-docker-frontend  
+  image: kyasarin/mi-app-frontend
   tag: latest
-  service:
-    port: 3000
-    type: NodePort
 
-# Configuración de la base de datos
 database:
-  image: mi-app-docker-database  
-  tag: latest                    
+  image: kyasarin/mi-app-database
+  tag: latest
   name: mi_app
   password: password
