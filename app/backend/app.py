@@ -7,27 +7,16 @@ from datetime import datetime
 app = Flask(__name__)
 CORS(app)  # Permitir requests del frontend
 
-# ✅ AGREGAR ESTA RUTA RAÍZ - DEBE IR PRIMERO
-@app.route('/')
-def root():
-    return jsonify({
-        "message": "Backend funcionando", 
-        "status": "ok",
-        "routes": {
-            "health": "/api/health",
-            "users": "/api/users"
-        }
-    })
-
 # Configuración de la base de datos
 def get_db_connection():
     try:
         conn = mysql.connector.connect(
             host=os.getenv('DB_HOST', 'mysql-service'),
-            database=os.getenv('DB_NAME', 'mi_app'),
+            database=os.getenv('DB_NAME', 'mi_app_db'),
             user=os.getenv('DB_USER', 'root'),
-            password=os.getenv('DB_PASSWORD', 'password'),
-            port=os.getenv('DB_PORT', '3306')
+            password=os.getenv('DB_PASSWORD', 'admin123'),
+            port=os.getenv('DB_PORT', '3306'),
+            ssl_disabled=True   # 👈 Desactiva el uso de SSL/TLS
         )
         return conn
     except Exception as e:
@@ -140,4 +129,18 @@ def health_check():
         }), 500
 
 if __name__ == '__main__':
+    print("🔍 Verificando conexión a MySQL...")
+    try:
+        conn = get_db_connection()
+        if conn:
+            print("✅ Conexión exitosa a MySQL desde el backend")
+            cursor = conn.cursor()
+            cursor.execute("SHOW DATABASES;")
+            print("📚 Bases de datos disponibles:", [db[0] for db in cursor.fetchall()])
+            conn.close()
+        else:
+            print("⚠️ No se pudo conectar a MySQL (modo demo activado)")
+    except Exception as e:
+        print(f"❌ Error al conectar a MySQL: {e}")
+
     app.run(host='0.0.0.0', port=5000, debug=True)

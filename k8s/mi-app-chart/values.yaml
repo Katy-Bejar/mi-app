@@ -14,6 +14,12 @@ frontend:
 
 database:
   image: kyasarin/mi-app-database
+  port: 3306
+  persistence:
+    enabled: true        #Activar persistencia
+    size: 5Gi           #Tamaño del almacenamiento
+    accessMode: ReadWriteOnce
+    storageClass: "gp2"
   tag: latest
-  name: mi_app
-  password: password
+  name: mi_app_db        # 🔹 Igual que tu .env
+  password: admin123   # 🔹 Igual que tu .env

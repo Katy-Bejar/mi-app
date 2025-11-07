@@ -1,4 +1,3 @@
-# mi-app-chart/templates/database.yaml
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -8,8 +7,8 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: 5Gi   
-  storageClassName: ebs-sc  
+      storage: 5Gi
+  storageClassName: ebs-sc
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -29,29 +28,29 @@ spec:
         app: mysql
     spec:
       containers:
-      - name: mysql
-        image: "{{ .Values.database.image }}:{{ .Values.database.tag }}"
-        env:
-        - name: MYSQL_ROOT_PASSWORD
-          value: "{{ .Values.database.password }}"
-        - name: MYSQL_DATABASE
-          value: "{{ .Values.database.name }}"
-        ports:
-        - containerPort: 3306
-        volumeMounts:
-        - name: mysql-storage
-          mountPath: /var/lib/mysql
-        resources:
-          requests:
-            memory: "256Mi"
-            cpu: "100m"
-          limits:
-            memory: "512Mi"
-            cpu: "200m"
+        - name: mysql
+          image: "{{ .Values.database.image }}:{{ .Values.database.tag }}"
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              value: "admin123"
+            - name: MYSQL_DATABASE
+              value: "mi_app_db"
+          volumeMounts:
+            - name: mysql-storage
+              mountPath: /var/lib/mysql
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "200m"
       volumes:
-      - name: mysql-storage
-        persistentVolumeClaim:
-          claimName: mysql-pvc
+        - name: mysql-storage
+         
+          persistentVolumeClaim:
+            claimName: mysql-pvc
+         
 ---
 apiVersion: v1
 kind: Service

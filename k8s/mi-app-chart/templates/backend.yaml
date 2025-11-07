@@ -16,6 +16,21 @@ spec:
       labels:
         app: backend
     spec:
+      # 🔹 InitContainer para esperar a MySQL
+      initContainers:
+        - name: wait-for-mysql
+          image: busybox
+          command:
+            - sh
+            - -c
+            - |
+              echo "Esperando a que MySQL esté listo..."
+              until nc -z mysql-service 3306; do
+                echo "MySQL no disponible, esperando 2s..."
+                sleep 2
+              done
+              echo "MySQL listo, continuando..."
+
       containers:
       - name: backend
         image: "{{ .Values.backend.image }}:{{ .Values.backend.tag }}"
@@ -24,9 +39,9 @@ spec:
         - name: DB_HOST
           value: "mysql-service"
         - name: DB_PASSWORD
-          value: "{{ .Values.database.password }}"
+          value: "admin123"
         - name: DB_NAME
-          value: "{{ .Values.database.name }}"
+          value: "mi_app_db"
         - name: DB_USER
           value: "root"
         - name: DB_PORT

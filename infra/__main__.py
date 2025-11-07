@@ -116,7 +116,7 @@ app_chart = k8s.helm.v3.Chart(
         values={
             "backend": {"image": "kyasarin/mi-app-backend", "tag": "latest", "replicaCount": 2},
             "frontend": {"image": "kyasarin/mi-app-frontend", "tag": "latest", "replicaCount": 2},
-            "database": {"image": "kyasarin/mi-app-database", "tag": "latest", "name": "miappdb", "password": "admin123"}
+            "database": {"image": "kyasarin/mi-app-database", "tag": "latest", "name": "mi_app_db", "password": "admin123"}
         }
     ),
     opts=pulumi.ResourceOptions(provider=k8s_provider, depends_on=[ebs_csi_addon])
@@ -143,23 +143,105 @@ pulumi.export("frontend_url", frontend_url)
 
 
 
+#habilita métricas de CPU/memoria para HPA
+metrics_server = k8s.yaml.ConfigFile(
+    "metrics-server",
+    file="https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml",
+    opts=pulumi.ResourceOptions(provider=k8s_provider, depends_on=[cluster, ebs_csi_addon])
+)
 
-#autoescaler
-cluster_autoscaler = k8s.helm.v3.Chart(
-    "cluster-autoscaler",
-    k8s.helm.v3.ChartOpts(
-        chart="cluster-autoscaler",
-        version="9.52.1",
-        fetch_opts=k8s.helm.v3.FetchOpts(
-            repo="https://kubernetes.github.io/autoscaler"
+#escala el numero de pods automaticamente segun CPU
+frontend_hpa = k8s.autoscaling.v2.HorizontalPodAutoscaler(
+    "frontend-hpa",
+    metadata=k8s.meta.v1.ObjectMetaArgs(
+        name="frontend-hpa",
+    ),
+    spec=k8s.autoscaling.v2.HorizontalPodAutoscalerSpecArgs(
+        scale_target_ref=k8s.autoscaling.v2.CrossVersionObjectReferenceArgs(
+            api_version="apps/v1",
+            kind="Deployment",
+            name="frontend",
         ),
-        values={
-            "autoDiscovery": {"clusterName": cluster.eks_cluster.name},
-            "awsRegion": "us-east-1",
-            "rbac": {"serviceAccount": {"create": True, "name": "cluster-autoscaler-sa"}},
-            "extraArgs": {"skip-nodes-with-local-storage": False, "expander": "least-waste"},
-            "replicaCount": 1
+        min_replicas=1,
+        max_replicas=10,
+        behavior=k8s.autoscaling.v2.HorizontalPodAutoscalerBehaviorArgs(
+            scale_down=k8s.autoscaling.v2.HPAScalingRulesArgs(
+                stabilization_window_seconds=60,
+                policies=[k8s.autoscaling.v2.HPAScalingPolicyArgs(
+                    type="Pods",
+                    value=1,
+                    period_seconds=60
+                )]
+            ),
+            scale_up=k8s.autoscaling.v2.HPAScalingRulesArgs(
+                stabilization_window_seconds=30,
+                policies=[k8s.autoscaling.v2.HPAScalingPolicyArgs(
+                    type="Pods",
+                    value=2,
+                    period_seconds=30
+                )]
+            )
+        ),
+        metrics=[k8s.autoscaling.v2.MetricSpecArgs(
+            type="Resource",
+            resource=k8s.autoscaling.v2.ResourceMetricSourceArgs(
+                name="cpu",
+                target=k8s.autoscaling.v2.MetricTargetArgs(
+                    type="Utilization",
+                    average_utilization=70
+                )
+            )
+        )]
+    ),
+    opts=pulumi.ResourceOptions(provider=k8s_provider, depends_on=[metrics_server, ebs_csi_addon])
+)
+
+
+# ----Deployment de prueba para generar carga de CPU----
+cpu_load_test = k8s.apps.v1.Deployment(
+    "cpu-load-test",
+    metadata=k8s.meta.v1.ObjectMetaArgs(name="cpu-load-test"),
+    spec=k8s.apps.v1.DeploymentSpecArgs(
+        replicas=1,
+        selector=k8s.meta.v1.LabelSelectorArgs(match_labels={"app": "cpu-load-test"}),
+        template=k8s.core.v1.PodTemplateSpecArgs(
+            metadata=k8s.meta.v1.ObjectMetaArgs(labels={"app": "cpu-load-test"}),
+            spec=k8s.core.v1.PodSpecArgs(
+                containers=[k8s.core.v1.ContainerArgs(
+                    name="cpu-burn",
+                    image="vish/stress",  # imagen ligera para generar carga
+                    args=["-cpus", "1"],   # consume CPU
+                    resources=k8s.core.v1.ResourceRequirementsArgs(
+                        limits={"cpu": "500m"},
+                        requests={"cpu": "200m"}
+                    )
+                )]
+            )
+        )
+    ),
+    opts=pulumi.ResourceOptions(provider=k8s_provider, depends_on=[metrics_server, frontend_hpa])
+)
+
+
+
+frontend_alb = k8s.core.v1.Service(
+    "frontend-alb",
+    metadata=k8s.meta.v1.ObjectMetaArgs(
+        name="frontend-alb",
+        annotations={
+            "service.beta.kubernetes.io/aws-load-balancer-type": "alb",
+            "service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing",
+            "alb.ingress.kubernetes.io/target-type": "ip"
         }
+    ),
+    spec=k8s.core.v1.ServiceSpecArgs(
+        type="LoadBalancer",
+        selector={"app": "frontend"},
+        ports=[k8s.core.v1.ServicePortArgs(
+            port=80,
+            target_port=80,
+            protocol="TCP"
+        )]
     ),
     opts=pulumi.ResourceOptions(provider=k8s_provider)
 )
