@@ -6,7 +6,7 @@ import pulumi_kubernetes as k8s
 
 project_name = "mi-app"
 
-# Crear VPC y subredes
+# Crear VPC y subredes   aislar la app en su propia red
 vpc = aws.ec2.Vpc(
     f"{project_name}-vpc",
     cidr_block="10.0.0.0/16",
@@ -17,6 +17,7 @@ vpc = aws.ec2.Vpc(
 
 igw = aws.ec2.InternetGateway(f"{project_name}-igw", vpc_id=vpc.id)
 
+#subredes publ
 route_table = aws.ec2.RouteTable(
     f"{project_name}-rt",
     vpc_id=vpc.id,
@@ -31,9 +32,10 @@ for i, az in enumerate(azs):
         vpc_id=vpc.id,
         cidr_block=f"10.0.{i}.0/24",
         availability_zone=az,
-        map_public_ip_on_launch=True,
+        map_public_ip_on_launch=True, #ip publica automatica para instancias
         tags={"Name": f"{project_name}-subnet-{i}"}
     )
+    #conecta cada subred con la tabla de rutas
     aws.ec2.RouteTableAssociation(f"{project_name}-rta-{i}", subnet_id=subnet.id, route_table_id=route_table.id)
     subnets.append(subnet)
 
@@ -48,15 +50,15 @@ cluster = eks.Cluster(
     min_size=1,
     max_size=3,
     version="1.29",
-    endpoint_public_access=True,
+    endpoint_public_access=True, #api server accesible desde internet
     tags={"Project": project_name},
-    create_oidc_provider=True
+    create_oidc_provider=True  #Habilita identidad IAM para pods
 )
 
 # Provider Kubernetes
 k8s_provider = k8s.Provider(
     "k8s-provider",
-    kubeconfig=cluster.kubeconfig,
+    kubeconfig=cluster.kubeconfig, #credenciales para autenticar
     opts=pulumi.ResourceOptions(depends_on=[cluster])
 )
 
@@ -85,7 +87,7 @@ def create_ebs_role(oidc_provider):
         "eks-ebs-csi-driver-role",
         assume_role_policy=trust_policy
     )
-
+    #adjunta politica administrada por AWS para EBS
     aws.iam.RolePolicyAttachment(
         "eks-ebs-csi-driver-policy-attach",
         role=role.name,
@@ -143,6 +145,10 @@ pulumi.export("frontend_url", frontend_url)
 
 
 
+
+
+
+
 #habilita métricas de CPU/memoria para HPA
 metrics_server = k8s.yaml.ConfigFile(
     "metrics-server",
@@ -164,31 +170,35 @@ frontend_hpa = k8s.autoscaling.v2.HorizontalPodAutoscaler(
         ),
         min_replicas=1,
         max_replicas=10,
+        #comportamieniro de escalado
         behavior=k8s.autoscaling.v2.HorizontalPodAutoscalerBehaviorArgs(
+            #escala hacia abajo
             scale_down=k8s.autoscaling.v2.HPAScalingRulesArgs(
-                stabilization_window_seconds=60,
+                stabilization_window_seconds=60, #espera 60s antes de reducir
                 policies=[k8s.autoscaling.v2.HPAScalingPolicyArgs(
                     type="Pods",
-                    value=1,
-                    period_seconds=60
+                    value=1,  #-1 pod a la vez
+                    period_seconds=60  #cada 60 seg
                 )]
             ),
+            #escala hacia arriba
             scale_up=k8s.autoscaling.v2.HPAScalingRulesArgs(
-                stabilization_window_seconds=30,
+                stabilization_window_seconds=30, #espera solo 30s
                 policies=[k8s.autoscaling.v2.HPAScalingPolicyArgs(
                     type="Pods",
-                    value=2,
+                    value=2,  #+2 pods a la vez
                     period_seconds=30
                 )]
             )
         ),
+        # metrica pa escalar
         metrics=[k8s.autoscaling.v2.MetricSpecArgs(
             type="Resource",
             resource=k8s.autoscaling.v2.ResourceMetricSourceArgs(
                 name="cpu",
                 target=k8s.autoscaling.v2.MetricTargetArgs(
                     type="Utilization",
-                    average_utilization=70
+                    average_utilization=70 #escala si CPU > 70%
                 )
             )
         )]
@@ -196,6 +206,31 @@ frontend_hpa = k8s.autoscaling.v2.HorizontalPodAutoscaler(
     opts=pulumi.ResourceOptions(provider=k8s_provider, depends_on=[metrics_server, ebs_csi_addon])
 )
 
+# Agrega esto junto con tu frontend_hpa
+backend_hpa = k8s.autoscaling.v2.HorizontalPodAutoscaler(
+    "backend-hpa",
+    metadata=k8s.meta.v1.ObjectMetaArgs(name="backend-hpa"),
+    spec=k8s.autoscaling.v2.HorizontalPodAutoscalerSpecArgs(
+        scale_target_ref=k8s.autoscaling.v2.CrossVersionObjectReferenceArgs(
+            api_version="apps/v1",
+            kind="Deployment", 
+            name="backend",
+        ),
+        min_replicas=2,
+        max_replicas=5,
+        metrics=[k8s.autoscaling.v2.MetricSpecArgs(
+            type="Resource",
+            resource=k8s.autoscaling.v2.ResourceMetricSourceArgs(
+                name="cpu",
+                target=k8s.autoscaling.v2.MetricTargetArgs(
+                    type="Utilization",
+                    average_utilization=50
+                )
+            )
+        )]
+    ),
+    opts=pulumi.ResourceOptions(provider=k8s_provider, depends_on=[metrics_server])
+)
 
 # ----Deployment de prueba para generar carga de CPU----
 cpu_load_test = k8s.apps.v1.Deployment(
@@ -209,21 +244,21 @@ cpu_load_test = k8s.apps.v1.Deployment(
             spec=k8s.core.v1.PodSpecArgs(
                 containers=[k8s.core.v1.ContainerArgs(
                     name="cpu-burn",
-                    image="vish/stress",  # imagen ligera para generar carga
-                    args=["-cpus", "1"],   # consume CPU
+                    image="busybox",
+                    args=["sh","-c","while true; do :; done"],
                     resources=k8s.core.v1.ResourceRequirementsArgs(
-                        limits={"cpu": "500m"},
-                        requests={"cpu": "200m"}
+                        requests={"cpu":"100m"},
+                        limits={"cpu":"500m"}
                     )
                 )]
             )
         )
     ),
-    opts=pulumi.ResourceOptions(provider=k8s_provider, depends_on=[metrics_server, frontend_hpa])
+    opts=pulumi.ResourceOptions(provider=k8s_provider, depends_on=[metrics_server])
 )
 
 
-
+#hace que tu app sea accesible desde internet
 frontend_alb = k8s.core.v1.Service(
     "frontend-alb",
     metadata=k8s.meta.v1.ObjectMetaArgs(

@@ -16,7 +16,7 @@ spec:
       labels:
         app: backend
     spec:
-      # 🔹 InitContainer para esperar a MySQL
+      # InitContainer para esperar a MySQL
       initContainers:
         - name: wait-for-mysql
           image: busybox
